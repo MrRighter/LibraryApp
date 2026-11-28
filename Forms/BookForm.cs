@@ -3,14 +3,6 @@ using Npgsql;
 
 namespace LibraryApp.Forms;
 
-// Вспомогательный класс для хранения ID и имени в ComboBox
-public class ComboItem {
-    public int Id { get; set; }
-    public string Name { get; set; }
-    public ComboItem(int id, string name) { Id = id; Name = name; }
-    public override string ToString() => Name;
-}
-
 public partial class BookForm : Form {
     public int? BookId { get; private set; }  // null = режим добавления
 
@@ -42,9 +34,7 @@ public partial class BookForm : Form {
             using (var reader = cmd.ExecuteReader()) {
                 cmbAuthor.Items.Clear();
                 while (reader.Read()) {
-                    cmbAuthor.Items.Add(new ComboItem(
-                    reader.GetInt32(0),
-                    reader.GetString(1)));
+                    cmbAuthor.Items.Add(new ComboItem(reader.GetInt32(0), reader.GetString(1)));
                 }
             }
 
@@ -158,4 +148,12 @@ public partial class BookForm : Form {
         cmd.Parameters.AddWithValue("available", available);
         cmd.ExecuteNonQuery();
     }
+}
+
+// Вспомогательный класс для хранения ID и имени в ComboBox
+public class ComboItem {
+    public int Id { get; set; }
+    public string Name { get; set; }
+    public ComboItem(int id, string name) { Id = id; Name = name; }
+    public override string ToString() => Name;
 }

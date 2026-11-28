@@ -1,7 +1,8 @@
 ﻿using LibraryApp.Database;
 using Npgsql;
 using System.Data;
-using System.Diagnostics.Metrics;
+using System.Globalization;
+using System.Text;
 
 namespace LibraryApp.Forms;
 
@@ -14,11 +15,12 @@ public partial class MainForm : Form {
         btnSearch.Click += BtnSearch_Click;
         btnClear.Click += BtnClear_Click;
         btnAdd.Click += BtnAdd_Click;
+        btnImport.Click += BtnImport_Click;
         btnEdit.Click += BtnEdit_Click;
         btnDelete.Click += BtnDelete_Click;
-        btnRefresh.Click += (s, e) => LoadBooks();
+        btnRefresh.Click += (s, e) => { LoadBooks(); LoadFilterGenres(); };
         btnExport.Click += BtnExport_Click;
-        //btnAuthors.Click += BtnAuthors_Click;
+        btnAuthors.Click += BtnAuthors_Click;
 
         // Двойной клик по строке = редактировать
         dgvBooks.DoubleClick += BtnEdit_Click;
@@ -27,6 +29,17 @@ public partial class MainForm : Form {
         txtSearch.KeyDown += (s, e) => {
             if (e.KeyCode == Keys.Enter)
                 BtnSearch_Click(s, e);
+        };
+
+        LoadFilterGenres();
+        srchGenre.SelectedIndexChanged += SrchGenre_SelectedIndexChanged;
+
+        dgvBooks.Sorted += (s, e) => {
+            foreach (DataGridViewColumn col in dgvBooks.Columns) {
+                col.HeaderText = col.HeaderText.Replace(" ▲", "").Replace(" ▼", "");
+                if (col == dgvBooks.SortedColumn)
+                    col.HeaderText += dgvBooks.SortOrder == SortOrder.Ascending ? " ▲" : " ▼";
+            }
         };
 
     }
@@ -56,7 +69,7 @@ public partial class MainForm : Form {
                     b.title AS ""Название"",
                     a.last_name || ' ' || a.first_name AS ""Автор"",
                     COALESCE(g.name, '—') AS ""Жанр"",
-                    b.price AS ""Цена, руб."",
+                    b.price AS ""Цена"",
                     b.year_published AS ""Год"",
                     CASE WHEN b.available THEN 'Да' ELSE 'Нет' END AS ""Доступна""
                 FROM books b
@@ -64,8 +77,9 @@ public partial class MainForm : Form {
                 LEFT JOIN genres g ON b.genre_id = g.id
                 WHERE (@search = ''
                     OR LOWER(b.title) LIKE '%' || LOWER(@search) || '%'
-                    OR LOWER(a.last_name) LIKE '%' || LOWER(@search) || '%')
-                ORDER BY b.title";
+                    OR LOWER(a.last_name) LIKE '%' || LOWER(@search) || '%'
+                    OR LOWER(g.name)  LIKE '%' ||  LOWER(@search) || '%')
+                ORDER BY b.id";
 
             using var cmd = new NpgsqlCommand(sql, conn);
             cmd.Parameters.AddWithValue("search", searchText);
@@ -77,18 +91,30 @@ public partial class MainForm : Form {
 
             dgvBooks.DataSource = table;
 
-            // Настройка ширины столбцов после загрузки
+            // Настройка столбцов после загрузки
             if (dgvBooks.Columns.Count > 0) {
-                dgvBooks.Columns["ID"].Width = 50;
-                dgvBooks.Columns["Название"].Width = 280;
-                dgvBooks.Columns["Автор"].Width = 160;
-                dgvBooks.Columns["Жанр"].Width = 100;
-                dgvBooks.Columns["Цена, руб."].Width = 90;
+                dgvBooks.Columns["ID"].Width = 40;
+                dgvBooks.Columns["Название"].Width = 150;
+                dgvBooks.Columns["Автор"].Width = 150;
+                dgvBooks.Columns["Жанр"].Width = 80;
+                dgvBooks.Columns["Цена"].HeaderText = "Цена, руб.";
+                dgvBooks.Columns["Цена"].Width = 80;
                 dgvBooks.Columns["Год"].Width = 60;
                 dgvBooks.Columns["Доступна"].Width = 80;
             }
 
-            lblStatus.Text = $"Всего записей: {table.Rows.Count}";
+            lblStatus.Text = "";
+            lblCount.Text = $"Кол-во книг: {table.Rows.Count}";
+
+            var prices = table.AsEnumerable().Where(row => !row.IsNull("Цена")).Select(row => Convert.ToDecimal(row["Цена"]));
+
+            decimal avgPrice = prices.Any() ? prices.Average() : 0;
+            lblPrice.Text = $"Ср. цена: {avgPrice:F2} руб.";
+
+            int availableCount = table.AsEnumerable().Count(row => row.Field<string>("Доступна") == "Да");
+
+            lblAvailable.Text = $"Кол-во доступных книг: {availableCount}";
+
         }
         catch (Exception ex) {
             MessageBox.Show($"Ошибка загрузки данных:\n{ex.Message}", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -100,6 +126,45 @@ public partial class MainForm : Form {
     private void BtnClear_Click(object sender, EventArgs e) {
         txtSearch.Clear();
         LoadBooks();
+    }
+
+    // Добавить фильтр по жанру
+    private void LoadFilterGenres() {
+        try {
+            int previousId = srchGenre.SelectedItem is ComboItem current ? current.Id : 0;
+
+            srchGenre.BeginUpdate();
+            srchGenre.Items.Clear();
+            srchGenre.Items.Add(new ComboItem(0, "Выберите фильтр по жанру..."));
+
+            using var conn = DatabaseHelper.GetConnection();
+            using var cmd = new NpgsqlCommand("SELECT id, name FROM genres ORDER BY name", conn);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) {
+                srchGenre.Items.Add(new ComboItem(reader.GetInt32(0), reader.GetString(1)));
+            }
+
+            srchGenre.SelectedIndex = 0;
+            for (int i = 0; i < srchGenre.Items.Count; i++) {
+                if (srchGenre.Items[i] is ComboItem item && item.Id == previousId) {
+                    srchGenre.SelectedIndex = i;
+                    break;
+                }
+            }
+        }
+        catch (Exception ex) {
+            MessageBox.Show($"Ошибка загрузки справочников: {ex.Message}", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally {
+            srchGenre.EndUpdate();
+        }
+    }
+
+    private void SrchGenre_SelectedIndexChanged(object sender, EventArgs e) {
+        if (srchGenre.SelectedItem is ComboItem selectedGenre) {
+            string filter = selectedGenre.Id == 0 ? "" : selectedGenre.Name;
+            LoadBooks(filter);
+        }
     }
 
     // Вспомогательный метод: получить ID выбранной строки
@@ -191,5 +256,107 @@ public partial class MainForm : Form {
         catch (Exception ex) {
             MessageBox.Show($"Ошибка экспорта:\n{ex.Message}", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    private int GetOrCreateAuthorId(NpgsqlConnection conn, string fullName) {
+        var nameParts = fullName.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+        string lastName = nameParts.Length > 0 ? nameParts[0] : "Неизвестен";
+        string firstName = nameParts.Length > 1 ? nameParts[1] : "";
+
+        using (var findCmd = new NpgsqlCommand("SELECT id FROM authors WHERE last_name = @ln AND first_name = @fn LIMIT 1", conn)) {
+            findCmd.Parameters.AddWithValue("ln", lastName);
+            findCmd.Parameters.AddWithValue("fn", firstName);
+            var result = findCmd.ExecuteScalar();
+            if (result != null) return Convert.ToInt32(result);
+        }
+
+        using (var insCmd = new NpgsqlCommand("INSERT INTO authors (last_name, first_name) VALUES (@ln, @fn) RETURNING id", conn)) {
+            insCmd.Parameters.AddWithValue("ln", lastName);
+            insCmd.Parameters.AddWithValue("fn", firstName);
+            return Convert.ToInt32(insCmd.ExecuteScalar());
+        }
+    }
+
+    private int GetOrCreateGenreId(NpgsqlConnection conn, string genreName) {
+        using (var findCmd = new NpgsqlCommand("SELECT id FROM genres WHERE name = @name LIMIT 1", conn)) {
+            findCmd.Parameters.AddWithValue("name", genreName);
+            var result = findCmd.ExecuteScalar();
+            if (result != null) return Convert.ToInt32(result);
+        }
+
+        using (var insCmd = new NpgsqlCommand("INSERT INTO genres (name) VALUES (@name) RETURNING id", conn)) {
+            insCmd.Parameters.AddWithValue("name", genreName);
+            return Convert.ToInt32(insCmd.ExecuteScalar());
+        }
+    }
+
+    private void BtnImport_Click(object sender, EventArgs e) {
+        using var openDialog = new OpenFileDialog { Filter = "CSV-файлы (*.csv)|*.csv", Title = "Выберите файл для импорта" };
+
+        if (openDialog.ShowDialog() != DialogResult.OK) return;
+
+        int importedCount = 0;
+
+        try {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            using var reader = new StreamReader(openDialog.FileName, Encoding.GetEncoding(1251));
+            using var conn = DatabaseHelper.GetConnection();
+
+            // Пропускаем первую строку (заголовки столбцов)
+            reader.ReadLine();
+
+            while (reader.ReadLine() is { } line) {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+
+                // Разбиваем по ';' и убираем кавычки, которые добавил экспорт
+                var parts = line.Split(';').Select(p => p.Trim().Trim('"')).ToArray();
+
+                if (parts.Length < 7) continue;
+
+                string title = parts[1];
+                string authorFullName = parts[2];
+                string genreName = parts[3];
+
+                if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(authorFullName)) continue;
+
+                if (!decimal.TryParse(parts[4].Replace(',', '.'), NumberStyles.Any, CultureInfo.InvariantCulture, out decimal price)) continue;
+
+                int? year = int.TryParse(parts[5], out int parsedYear) ? parsedYear : null;
+                bool available = parts[6].Equals("Да", StringComparison.OrdinalIgnoreCase);
+                int authorId = GetOrCreateAuthorId(conn, authorFullName);  // Получаем ID автора (или создаём нового, если его нет в базе)
+                int? genreId = (genreName == "—" || string.IsNullOrWhiteSpace(genreName)) ? null : GetOrCreateGenreId(conn, genreName);  // Получаем ID жанра (если указан не прочерк "—")
+
+                const string insertSql = @"
+                    INSERT INTO books (title, author_id, genre_id, price, year_published, available)
+                    VALUES (@title, @authorId, @genreId, @price, @year, @available)";
+
+                using var cmd = new NpgsqlCommand(insertSql, conn);
+                cmd.Parameters.AddWithValue("title", title);
+                cmd.Parameters.AddWithValue("authorId", authorId);
+                cmd.Parameters.AddWithValue("genreId", (object?)genreId ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("price", price);
+                cmd.Parameters.AddWithValue("year", (object?)year ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("available", available);
+
+                cmd.ExecuteNonQuery();
+                importedCount++;
+            }
+
+            LoadBooks();
+            LoadFilterGenres();
+
+            MessageBox.Show($"Импорт завершён!", "Импорт", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+            lblStatus.Text = $"✓ Импортировано {importedCount} строк";
+        }
+        catch (Exception ex) {
+            MessageBox.Show($"Ошибка импорта:\n{ex.Message}", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void BtnAuthors_Click(object sender, EventArgs e) {
+        using var form = new AuthorsForm();
+        form.ShowDialog();
+        LoadBooks(txtSearch.Text.Trim());
     }
 }
